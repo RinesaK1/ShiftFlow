@@ -28,6 +28,10 @@ function App() {
     { id: 5, day: "Friday", date: "December 4", time: "08:00 - 16:00" },
   ]);
 
+  // ATTENDANCE DATA
+  const [clockIn, setClockIn] = useState(null);
+  const [clockOut, setClockOut] = useState(null);
+
   const menuItems = [
     "Dashboard",
     "My Schedule",
@@ -37,6 +41,31 @@ function App() {
     "Notifications",
     "My Profile",
   ];
+
+  function getCurrentTime() {
+    return new Date().toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+
+  function handleClockIn() {
+    if (clockIn && !clockOut) {
+      return;
+    }
+
+    setClockIn(getCurrentTime());
+    setClockOut(null);
+  }
+
+  function handleClockOut() {
+    if (!clockIn || clockOut) {
+      return;
+    }
+
+    setClockOut(getCurrentTime());
+  }
 
   function handleChange(event) {
     setForm({
@@ -222,23 +251,12 @@ function App() {
                 <div className="shift-details">
                   <h2>Shift Details</h2>
 
-                  <p>
-                    <strong>Day:</strong> {selectedShift.day}
-                  </p>
-
-                  <p>
-                    <strong>Date:</strong> {selectedShift.date}
-                  </p>
-
-                  <p>
-                    <strong>Time:</strong> {selectedShift.time}
-                  </p>
+                  <p><strong>Day:</strong> {selectedShift.day}</p>
+                  <p><strong>Date:</strong> {selectedShift.date}</p>
+                  <p><strong>Time:</strong> {selectedShift.time}</p>
 
                   <div className="shift-actions">
-                    <button
-                      className="drop-button"
-                      onClick={handleDropShift}
-                    >
+                    <button className="drop-button" onClick={handleDropShift}>
                       Drop Shift
                     </button>
 
@@ -261,16 +279,61 @@ function App() {
             </section>
           )}
 
+          {/* ATTENDANCE SECTION */}
           {activeMenu === "Attendance" && (
             <section className="content-card">
-              <h2>Attendance</h2>
-              <p>Track your working hours and attendance.</p>
-              <button onClick={() => alert("Clock In recorded!")}>
-                Clock In
-              </button>
-              <button onClick={() => alert("Clock Out recorded!")}>
-                Clock Out
-              </button>
+              <h2>Attendance Tracking</h2>
+              <p>Record your working hours using the buttons below.</p>
+
+              <div className="stats-grid">
+                <div className="stat-card">
+                  <h3>Clock In</h3>
+                  <h2>{clockIn || "--:--"}</h2>
+                  <p>Work starting time</p>
+                </div>
+
+                <div className="stat-card">
+                  <h3>Clock Out</h3>
+                  <h2>{clockOut || "--:--"}</h2>
+                  <p>Work finishing time</p>
+                </div>
+              </div>
+
+              <div className="shift-actions">
+                <button
+                  className="drop-button"
+                  onClick={handleClockIn}
+                  disabled={!!clockIn && !clockOut}
+                >
+                  Clock In
+                </button>
+
+                <button
+                  className="exchange-button"
+                  onClick={handleClockOut}
+                  disabled={!clockIn || !!clockOut}
+                >
+                  Clock Out
+                </button>
+              </div>
+
+              {clockIn && !clockOut && (
+                <p className="message">
+                  You are currently clocked in. Have a productive day!
+                </p>
+              )}
+
+              {clockIn && clockOut && (
+                <p className="message">
+                  Your attendance for this session has been completed.
+                </p>
+              )}
+
+              {!clockIn && (
+                <p className="message">
+                  You have not started your work session yet.
+                </p>
+              )}
             </section>
           )}
 
@@ -321,9 +384,7 @@ function App() {
     <div className="auth-container">
       <div className="auth-card">
         <h1 className="auth-logo">ShiftFlow</h1>
-        <p className="auth-subtitle">
-          Workforce Management System
-        </p>
+        <p className="auth-subtitle">Workforce Management System</p>
 
         <div className="auth-tabs">
           <button
