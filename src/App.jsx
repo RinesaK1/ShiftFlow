@@ -316,8 +316,10 @@ function App() {
 
           {activeMenu === "Dashboard" && (
             <section className="dashboard-section">
-              <h2>Dashboard Overview</h2>
+              <h2 className="text-3xl font-bold text-indigo-600">Dashboard Overview</h2>
               <p>Here is your work summary.</p>
+            
+              <span className="inline-block mt-2 px-4 py-1 rounded-full bg-indigo-100 text-indigo-700 text-sm font-semibold">Powered by Tailwind ✨</span>
               <p>{backendStatus}</p>
 
               <div className="stats-grid">
