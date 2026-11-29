@@ -1,42 +1,61 @@
-const Database = require("better-sqlite3");
-const path = require("path");
+require("dotenv").config();
+const mongoose = require("mongoose");
 
-// Databaza ruhet ne skedarin shiftflow.db brenda folderit server
-const db = new Database(path.join(__dirname, "shiftflow.db"));
+// Linku i MongoDB Atlas merret nga skedari .env (nuk shkon ne GitHub)
+const MONGODB_URI = process.env.MONGODB_URI;
 
-// Tabela per Clock In / Clock Out
-db.exec(`
-    CREATE TABLE IF NOT EXISTS attendance (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        clock_in TEXT NOT NULL,
-        clock_out TEXT
-    )
-`);
+if (!MONGODB_URI) {
+    console.error("Mungon MONGODB_URI ne skedarin server/.env");
+    process.exit(1);
+}
 
-// Tabela per kerkesat e nderrimit te turnit (Shift Exchange)
-db.exec(`
-    CREATE TABLE IF NOT EXISTS shift_requests (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        employee_name TEXT NOT NULL,
-        shift_date TEXT NOT NULL,
-        current_shift TEXT NOT NULL,
-        requested_shift TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'Pending',
-        created_at TEXT
-    )
-`);
+// Shton fushen "id" (pervec "_id") qe frontend-i te punoje si me pare
+function addId(schema) {
+    schema.set("toJSON", {
+        virtuals: true,
+        versionKey: false,
+        transform: (doc, ret) => {
+            ret.id = ret._id.toString();
+            delete ret._id;
+            return ret;
+        }
+    });
+}
 
-// Tabela per turnet e hequra (Drop Shift)
-db.exec(`
-    CREATE TABLE IF NOT EXISTS drop_requests (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        employee_name TEXT NOT NULL,
-        shift_date TEXT NOT NULL,
-        current_shift TEXT NOT NULL,
-        created_at TEXT
-    )
-`);
+// Clock In / Clock Out
+const attendanceSchema = new mongoose.Schema({
+    clock_in: { type: String, required: true },
+    clock_out: { type: String, default: null }
+});
+addId(attendanceSchema);
 
-console.log("ShiftFlow database connected successfully!");
+// Kerkesat per nderrim turni (Shift Exchange)
+const shiftRequestSchema = new mongoose.Schema({
+    employee_name: { type: String, required: true },
+    shift_date: { type: String, required: true },
+    current_shift: { type: String, required: true },
+    requested_shift: { type: String, required: true },
+    status: { type: String, default: "Pending" },
+    created_at: { type: String }
+});
+addId(shiftRequestSchema);
 
-module.exports = db;
+// Turnet e hequra (Drop Shift)
+const dropRequestSchema = new mongoose.Schema({
+    employee_name: { type: String, required: true },
+    shift_date: { type: String, required: true },
+    current_shift: { type: String, required: true },
+    created_at: { type: String }
+});
+addId(dropRequestSchema);
+
+const Attendance = mongoose.model("Attendance", attendanceSchema);
+const ShiftRequest = mongoose.model("ShiftRequest", shiftRequestSchema);
+const DropRequest = mongoose.model("DropRequest", dropRequestSchema);
+
+async function connectDB() {
+    await mongoose.connect(MONGODB_URI);
+    console.log("ShiftFlow database (MongoDB) connected successfully!");
+}
+
+module.exports = { connectDB, Attendance, ShiftRequest, DropRequest };

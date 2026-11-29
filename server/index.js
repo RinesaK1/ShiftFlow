@@ -1,17 +1,7 @@
 const express = require("express");
 const cors = require("cors");
-const db = require("./database");
-
-// Sigurohemi qe tabela drop_requests ekziston
-db.exec(`
-    CREATE TABLE IF NOT EXISTS drop_requests (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        employee_name TEXT NOT NULL,
-        shift_date TEXT NOT NULL,
-        current_shift TEXT NOT NULL,
-        created_at TEXT
-    )
-`);
+const mongoose = require("mongoose");
+const { connectDB, Attendance, ShiftRequest, DropRequest } = require("./database");
 
 const app = express();
 const PORT = 3000;
@@ -21,6 +11,11 @@ app.use(cors());
 
 // Lejon pranimin e të dhënave JSON
 app.use(express.json());
+
+// Kontrollon nese id eshte ne formatin e MongoDB
+function isValidId(id) {
+    return mongoose.Types.ObjectId.isValid(id);
+}
 
 // Testimi i backend-it
 app.get("/", (req, res) => {
@@ -35,223 +30,169 @@ app.get("/api/status", (req, res) => {
     });
 });
 
-let attendanceRecords = [];
-
-
 // Clock In - ruajtja në databazë
-app.post("/api/attendance/clock-in", (req, res) => {
-    const activeRecord = db.prepare(`
-        SELECT * FROM attendance
-        WHERE clock_out IS NULL
-        ORDER BY id DESC
-        LIMIT 1
-    `).get();
+app.post("/api/attendance/clock-in", async (req, res) => {
+    try {
+        const activeRecord = await Attendance.findOne({ clock_out: null }).sort({ _id: -1 });
 
-    if (activeRecord) {
-        return res.status(400).json({
-            message: "You already have an active Clock In!"
-        });
+        if (activeRecord) {
+            return res.status(400).json({ message: "You already have an active Clock In!" });
+        }
+
+        const record = await Attendance.create({ clock_in: new Date().toISOString() });
+
+        res.json({ message: "Clock In saved successfully!", record });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
     }
-
-    const clockIn = new Date().toISOString();
-
-    const result = db.prepare(`
-        INSERT INTO attendance (clock_in)
-        VALUES (?)
-    `).run(clockIn);
-
-    const record = db.prepare(`
-        SELECT * FROM attendance WHERE id = ?
-    `).get(result.lastInsertRowid);
-
-    res.json({
-        message: "Clock In saved successfully!",
-        record
-    });
 });
-
 
 // Clock Out - ruajtja në databazë
-app.post("/api/attendance/clock-out", (req, res) => {
-    const record = db.prepare(`
-        SELECT * FROM attendance
-        WHERE clock_out IS NULL
-        ORDER BY id DESC
-        LIMIT 1
-    `).get();
+app.post("/api/attendance/clock-out", async (req, res) => {
+    try {
+        const record = await Attendance.findOne({ clock_out: null }).sort({ _id: -1 });
 
-    if (!record) {
-        return res.status(400).json({
-            message: "No active Clock In record!"
-        });
+        if (!record) {
+            return res.status(400).json({ message: "No active Clock In record!" });
+        }
+
+        record.clock_out = new Date().toISOString();
+        await record.save();
+
+        res.json({ message: "Clock Out saved successfully!", record });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
     }
-
-    const clockOut = new Date().toISOString();
-
-    db.prepare(`
-        UPDATE attendance
-        SET clock_out = ?
-        WHERE id = ?
-    `).run(clockOut, record.id);
-
-    const updatedRecord = db.prepare(`
-        SELECT * FROM attendance WHERE id = ?
-    `).get(record.id);
-
-    res.json({
-        message: "Clock Out saved successfully!",
-        record: updatedRecord
-    });
 });
+
 // Krijimi i kërkesës për ndërrimin e orarit
-app.post("/api/shifts/exchange", (req, res) => {
-    const {
-        employee_name,
-        shift_date,
-        current_shift,
-        requested_shift
-    } = req.body;
+app.post("/api/shifts/exchange", async (req, res) => {
+    try {
+        const { employee_name, shift_date, current_shift, requested_shift } = req.body;
 
-    if (!employee_name || !shift_date || !current_shift || !requested_shift) {
-        return res.status(400).json({
-            message: "Please fill in all fields!"
-        });
-    }
+        if (!employee_name || !shift_date || !current_shift || !requested_shift) {
+            return res.status(400).json({ message: "Please fill in all fields!" });
+        }
 
-    const createdAt = new Date().toISOString();
-
-    const result = db.prepare(`
-        INSERT INTO shift_requests (
+        const request = await ShiftRequest.create({
             employee_name,
             shift_date,
             current_shift,
             requested_shift,
-            created_at
-        )
-        VALUES (?, ?, ?, ?, ?)
-    `).run(
-        employee_name,
-        shift_date,
-        current_shift,
-        requested_shift,
-        createdAt
-    );
+            created_at: new Date().toISOString()
+        });
 
-    const request = db.prepare(`
-        SELECT * FROM shift_requests WHERE id = ?
-    `).get(result.lastInsertRowid);
-
-    res.json({
-        message: "Shift exchange request saved successfully!",
-        request
-    });
+        res.json({ message: "Shift exchange request saved successfully!", request });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
+    }
 });
-
 
 // Shfaqja e të gjitha kërkesave për ndërrim orari
-app.get("/api/shifts/exchange", (req, res) => {
-    const requests = db.prepare(`
-        SELECT * FROM shift_requests
-        ORDER BY id DESC
-    `).all();
-
-    res.json(requests);
+app.get("/api/shifts/exchange", async (req, res) => {
+    try {
+        const requests = await ShiftRequest.find().sort({ _id: -1 });
+        res.json(requests);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
+    }
 });
+
 // Aprovimi ose refuzimi i kërkesës për ndërrim orari
-app.patch("/api/shifts/exchange/:id", (req, res) => {
-    const { status } = req.body;
-    const id = Number(req.params.id);
+app.patch("/api/shifts/exchange/:id", async (req, res) => {
+    try {
+        const { status } = req.body;
+        const { id } = req.params;
 
-    if (!["Approved", "Rejected"].includes(status)) {
-        return res.status(400).json({
-            message: "Invalid status!"
-        });
+        if (!["Approved", "Rejected"].includes(status)) {
+            return res.status(400).json({ message: "Invalid status!" });
+        }
+
+        if (!isValidId(id)) {
+            return res.status(404).json({ message: "Request not found!" });
+        }
+
+        const request = await ShiftRequest.findByIdAndUpdate(id, { status }, { new: true });
+
+        if (!request) {
+            return res.status(404).json({ message: "Request not found!" });
+        }
+
+        res.json({ message: "Request status updated successfully!", request });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
     }
-
-    const result = db.prepare(`
-        UPDATE shift_requests
-        SET status = ?
-        WHERE id = ?
-    `).run(status, id);
-
-    if (result.changes === 0) {
-        return res.status(404).json({
-            message: "Request not found!"
-        });
-    }
-
-    const request = db.prepare(`
-        SELECT * FROM shift_requests WHERE id = ?
-    `).get(id);
-
-    res.json({
-        message: "Request status updated successfully!",
-        request
-    });
 });
+
 // Krijimi i kërkesës për Drop Shift
-app.post("/api/shifts/drop", (req, res) => {
-    const { employee_name, shift_date, current_shift } = req.body;
+app.post("/api/shifts/drop", async (req, res) => {
+    try {
+        const { employee_name, shift_date, current_shift } = req.body;
 
-    if (!employee_name || !shift_date || !current_shift) {
-        return res.status(400).json({
-            message: "Please fill in all fields!"
-        });
-    }
+        if (!employee_name || !shift_date || !current_shift) {
+            return res.status(400).json({ message: "Please fill in all fields!" });
+        }
 
-    const createdAt = new Date().toISOString();
-
-    const result = db.prepare(`
-        INSERT INTO drop_requests (
+        const request = await DropRequest.create({
             employee_name,
             shift_date,
             current_shift,
-            created_at
-        )
-        VALUES (?, ?, ?, ?)
-    `).run(employee_name, shift_date, current_shift, createdAt);
+            created_at: new Date().toISOString()
+        });
 
-    const request = db.prepare(`
-        SELECT * FROM drop_requests WHERE id = ?
-    `).get(result.lastInsertRowid);
-
-    res.json({
-        message: "Drop shift request created successfully!",
-        request
-    });
+        res.json({ message: "Drop shift request created successfully!", request });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
+    }
 });
 
-
 // Shfaqja e kërkesave për Drop Shift
-app.get("/api/shifts/drop", (req, res) => {
-    const requests = db.prepare(`
-        SELECT * FROM drop_requests
-        ORDER BY id DESC
-    `).all();
-
-    res.json(requests);
+app.get("/api/shifts/drop", async (req, res) => {
+    try {
+        const requests = await DropRequest.find().sort({ _id: -1 });
+        res.json(requests);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
+    }
 });
 
 // Anulimi i Drop Shift (Undo)
-app.delete("/api/shifts/drop/:id", (req, res) => {
-    const id = Number(req.params.id);
+app.delete("/api/shifts/drop/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
 
-    const result = db.prepare(`
-        DELETE FROM drop_requests WHERE id = ?
-    `).run(id);
+        if (!isValidId(id)) {
+            return res.status(404).json({ message: "Drop request not found!" });
+        }
 
-    if (result.changes === 0) {
-        return res.status(404).json({
-            message: "Drop request not found!"
-        });
+        const deleted = await DropRequest.findByIdAndDelete(id);
+
+        if (!deleted) {
+            return res.status(404).json({ message: "Drop request not found!" });
+        }
+
+        res.json({ message: "Drop shift request cancelled!" });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Server error!" });
     }
+});
 
-    res.json({
-        message: "Drop shift request cancelled!"
+// Nisja e serverit: fillimisht lidhet me MongoDB, pastaj nis
+connectDB()
+    .then(() => {
+        app.listen(PORT, () => {
+            console.log(`ShiftFlow server is running on http://localhost:${PORT}`);
+        });
+    })
+    .catch((error) => {
+        console.error("Nuk u lidh me MongoDB:", error.message);
+        process.exit(1);
     });
-});
-
-// Nisja e serverit
-app.listen(PORT, () => {
-    console.log(`ShiftFlow server is running on http://localhost:${PORT}`);
-});
