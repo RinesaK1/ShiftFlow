@@ -1,8 +1,23 @@
 
-import { useState } from "react";
+
 import "./App.css";
+import { useEffect, useState } from "react";
 
 function App() {
+
+const [backendStatus, setBackendStatus] = useState("Duke u lidhur...");
+
+useEffect(() => {
+    fetch("http://localhost:3000/api/status")
+        .then((response) => response.json())
+        .then((data) => {
+            setBackendStatus(data.message);
+        })
+        .catch(() => {
+            setBackendStatus("Backend nuk është i lidhur");
+        });
+}, []);
+
   const [page, setPage] = useState("login");
   const [activeMenu, setActiveMenu] = useState("Dashboard");
   const [message, setMessage] = useState("");
@@ -50,22 +65,58 @@ function App() {
     });
   }
 
-  function handleClockIn() {
-    if (clockIn && !clockOut) {
-      return;
+  
+async function handleClockIn() {
+  if (clockIn && !clockOut) {
+    return;
+  }
+
+  try {
+    const response = await fetch("http://localhost:3000/api/attendance/clock-in", {
+      method: "POST"
+    });
+
+    if (!response.ok) {
+      throw new Error("Clock In failed");
     }
+
+    const data = await response.json();
 
     setClockIn(getCurrentTime());
     setClockOut(null);
+
+    console.log("Clock In saved:", data.record);
+  } catch (error) {
+    console.error(error);
+    alert("Clock In nuk u ruajt në backend!");
+  }
+}
+
+async function handleClockOut() {
+  if (!clockIn || clockOut) {
+    return;
   }
 
-  function handleClockOut() {
-    if (!clockIn || clockOut) {
-      return;
+  try {
+    const response = await fetch("http://localhost:3000/api/attendance/clock-out", {
+      method: "POST"
+    });
+
+    if (!response.ok) {
+      throw new Error("Clock Out failed");
     }
 
+    const data = await response.json();
+
     setClockOut(getCurrentTime());
+
+    console.log("Clock Out saved:", data.record);
+  } catch (error) {
+    console.error(error);
+    alert("Clock Out nuk u ruajt në backend!");
   }
+}
+
 
   function handleChange(event) {
     setForm({
@@ -185,6 +236,7 @@ function App() {
             <section className="dashboard-section">
               <h2>Dashboard Overview</h2>
               <p>Here is your work summary.</p>
+              <p>{backendStatus}</p>
 
               <div className="stats-grid">
                 <div className="stat-card">
