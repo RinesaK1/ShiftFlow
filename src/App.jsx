@@ -486,7 +486,7 @@ function App() {
                         <p>
                           <strong>Blockchain:</strong>{" "}
                           <a
-                            href={`https://sepolia.etherscan.io/tx/${txHashes[request.id]}`}
+                            href={`https://amoy.polygonscan.com/tx/${txHashes[request.id]}`}
                             target="_blank"
                             rel="noreferrer"
                           >
