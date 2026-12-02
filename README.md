@@ -44,11 +44,4 @@ ShiftFlow/
 └── vite.config.js
 ```
 
-## Si niset projekti
 
-### 1. Backend-i
-```bash
-cd server
-npm install
-```
-Krijo skedarin `server/.env` me linkun e MongoDB Atlas:
