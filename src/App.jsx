@@ -1,688 +1,377 @@
 import "./App.css";
-import { useEffect, useState } from "react";
-import { recordExchangeOnChain } from "./blockchain";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, getToken, setToken } from "./api";
+import { baseWeekShifts, formatDate, parseISODate, toISODate } from "./utils";
+import Icon from "./components/Icon";
+import { ConfirmDialog, Toast } from "./components/ui";
+import AuthPage from "./pages/AuthPage";
+import Dashboard from "./pages/Dashboard";
+import Schedule from "./pages/Schedule";
+import Attendance from "./pages/Attendance";
+import TimeOff from "./pages/TimeOff";
+import Payslip from "./pages/Payslip";
+import Notifications from "./pages/Notifications";
+import Profile from "./pages/Profile";
+
+const MENU = [
+  { name: "Dashboard", icon: "dashboard" },
+  { name: "My Schedule", icon: "schedule" },
+  { name: "Attendance", icon: "attendance" },
+  { name: "Time Off", icon: "timeoff" },
+  { name: "My Payslip", icon: "payslip" },
+  { name: "Notifications", icon: "notifications" },
+  { name: "My Profile", icon: "profile" },
+];
+
+const EMPTY_TIME_OFF = { requests: [], allowance: 20, used: 0, remaining: 20 };
 
 function App() {
-  const [backendStatus, setBackendStatus] = useState("Duke u lidhur...");
-
-  useEffect(() => {
-    fetch("http://localhost:3000/api/status")
-      .then((response) => response.json())
-      .then((data) => setBackendStatus(data.message))
-      .catch((error) => {
-        console.error("Backend connection error:", error);
-        setBackendStatus("Backend nuk është i lidhur");
-      });
-  }, []);
-
-  const [page, setPage] = useState("login");
+  const [user, setUser] = useState(null);
+  const [checkingSession, setCheckingSession] = useState(Boolean(getToken()));
+  const [backendOnline, setBackendOnline] = useState(null);
   const [activeMenu, setActiveMenu] = useState("Dashboard");
-  const [message, setMessage] = useState("");
 
-  const [form, setForm] = useState({ name: "", email: "", password: "" });
-
-  const [user, setUser] = useState(() => {
-    const savedUser = localStorage.getItem("shiftflowUser");
-    return savedUser ? JSON.parse(savedUser) : null;
-  });
-
-  const [selectedShift, setSelectedShift] = useState(null);
-  const [shiftRequests, setShiftRequests] = useState([]);
-  const [txHashes, setTxHashes] = useState({});
-  const [chainLoading, setChainLoading] = useState(null);
+  const [attendance, setAttendance] = useState([]);
+  const [exchangeRequests, setExchangeRequests] = useState([]);
   const [dropRequests, setDropRequests] = useState([]);
-  const [confirmDrop, setConfirmDrop] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [timeOff, setTimeOff] = useState(EMPTY_TIME_OFF);
 
-  function showNotice(text) {
-    setNotice(text);
-    setTimeout(() => setNotice(""), 3000);
-  }
+  const [toast, setToast] = useState(null);
+  const [dialog, setDialog] = useState(null);
+  const [seenAt, setSeenAt] = useState(null);
 
-  async function loadDropRequests() {
-    try {
-      const response = await fetch("http://localhost:3000/api/shifts/drop");
-      if (response.ok) setDropRequests(await response.json());
-    } catch (error) {
-      console.log("Could not load drop requests:", error);
-    }
-  }
+  /* ---------- Njoftimet e vogla (toast) ---------- */
 
-  async function loadShiftRequests() {
-    try {
-      const response = await fetch("http://localhost:3000/api/shifts/exchange");
-      if (response.ok) setShiftRequests(await response.json());
-    } catch (error) {
-      console.log("Could not load shift requests:", error);
-    }
-  }
-
-  useEffect(() => {
-    loadDropRequests();
-    loadShiftRequests();
+  const notify = useCallback((text, type = "success") => {
+    setToast({ text, type, key: Date.now() });
   }, []);
 
-  const [shifts] = useState([
-    { id: 1, day: "Monday", date: "November 30", time: "08:00 - 16:00" },
-    { id: 2, day: "Tuesday", date: "December 1", time: "08:00 - 16:00" },
-    { id: 3, day: "Wednesday", date: "December 2", time: "10:00 - 18:00" },
-    { id: 4, day: "Thursday", date: "December 3", time: "08:00 - 16:00" },
-    { id: 5, day: "Friday", date: "December 4", time: "08:00 - 16:00" },
-  ]);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
-  const myName = user ? user.name || user.email || "Employee" : "";
+  const confirm = useCallback((options) => {
+    setDialog({
+      ...options,
+      onConfirm: async () => {
+        setDialog(null);
+        await options.onConfirm();
+      },
+    });
+  }, []);
 
-  // Turnet qe i kam hequr (Drop) nuk shfaqen me ne orar
-  const visibleShifts = shifts.filter(
-    (shift) =>
-      !dropRequests.some(
-        (d) =>
-          d.employee_name === myName &&
-          d.shift_date === shift.date &&
-          d.current_shift === shift.time
-      )
+  /* ---------- Sesioni ---------- */
+
+  const handleSignOut = useCallback(async (silent = false) => {
+    try {
+      if (!silent) await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      // edhe nese serveri nuk pergjigjet, dalim lokalisht
+    }
+    setToken(null);
+    setUser(null);
+    setActiveMenu("Dashboard");
+    setAttendance([]);
+    setExchangeRequests([]);
+    setDropRequests([]);
+    setTimeOff(EMPTY_TIME_OFF);
+  }, []);
+
+  // Kur sesioni skadon, kthehemi te faqja e hyrjes
+  const handleError = useCallback(
+    (error) => {
+      if (error.status === 401) {
+        handleSignOut(true);
+        notify("Your session has expired. Please sign in again.", "error");
+        return;
+      }
+      notify(error.message, "error");
+    },
+    [handleSignOut, notify]
   );
 
-  // ATTENDANCE
-  const [clockIn, setClockIn] = useState(null);
-  const [clockOut, setClockOut] = useState(null);
+  useEffect(() => {
+    api("/api/status")
+      .then(() => setBackendOnline(true))
+      .catch(() => setBackendOnline(false));
 
-  const menuItems = [
-    "Dashboard",
-    "My Schedule",
-    "Attendance",
-    "Time Off",
-    "My Payslip",
-    "Notifications",
-    "My Profile",
-  ];
+    if (!getToken()) return;
+    api("/api/auth/me")
+      .then((data) => setUser(data.user))
+      .catch(() => setToken(null))
+      .finally(() => setCheckingSession(false));
+  }, []);
 
-  function getCurrentTime() {
-    return new Date().toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
+  function handleAuthenticated({ token, user: signedInUser }) {
+    setToken(token);
+    setUser(signedInUser);
+    setBackendOnline(true);
+  }
+
+  /* ---------- Te dhenat ---------- */
+
+  const loadAttendance = useCallback(async () => {
+    setAttendance(await api("/api/attendance"));
+  }, []);
+  const loadExchange = useCallback(async () => {
+    setExchangeRequests(await api("/api/shifts/exchange"));
+  }, []);
+  const loadDrops = useCallback(async () => {
+    setDropRequests(await api("/api/shifts/drop"));
+  }, []);
+  const loadTimeOff = useCallback(async () => {
+    setTimeOff(await api("/api/time-off"));
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    try {
+      await Promise.all([loadAttendance(), loadExchange(), loadDrops(), loadTimeOff()]);
+    } catch (error) {
+      handleError(error);
+    }
+  }, [loadAttendance, loadExchange, loadDrops, loadTimeOff, handleError]);
+
+  useEffect(() => {
+    if (!user) return;
+    setSeenAt(localStorage.getItem(`shiftflowSeen:${user.id}`));
+    loadAll();
+    // rifreskim i lehte cdo 30 sekonda qe te shihen kerkesat e reja
+    const timer = setInterval(loadAll, 30_000);
+    return () => clearInterval(timer);
+  }, [user, loadAll]);
+
+  /* ---------- Orari im ---------- */
+
+  const mySchedule = useMemo(() => {
+    if (!user) return [];
+    const base = baseWeekShifts();
+    const weekDates = new Set(base.map((s) => s.date));
+
+    const shifts = base
+      .filter((shift) => !dropRequests.some((d) => d.employee_id === user.id && d.shift_date === shift.date))
+      .map((shift) => {
+        const exchange = exchangeRequests.find(
+          (r) => r.employee_id === user.id && r.shift_date === shift.date && r.status === "Approved"
+        );
+        const onLeave = timeOff.requests.some(
+          (t) =>
+            t.employee_id === user.id &&
+            t.status === "Approved" &&
+            t.start_date <= shift.date &&
+            t.end_date >= shift.date
+        );
+        return {
+          ...shift,
+          time: exchange ? exchange.requested_shift : shift.time,
+          originalTime: exchange ? exchange.current_shift : null,
+          kind: onLeave ? "timeoff" : exchange ? "exchanged" : "regular",
+        };
+      });
+
+    // Turnet qe i kam marre nga koleget
+    dropRequests
+      .filter((d) => d.claimed_by_id === user.id && weekDates.has(d.shift_date))
+      .forEach((d) =>
+        shifts.push({
+          date: d.shift_date,
+          day: parseISODate(d.shift_date).toLocaleDateString("en-US", { weekday: "long" }),
+          time: d.current_shift,
+          kind: "claimed",
+          from: d.employee_name,
+        })
+      );
+
+    return shifts.sort((a, b) => a.date.localeCompare(b.date));
+  }, [user, dropRequests, exchangeRequests, timeOff.requests]);
+
+  /* ---------- Njoftimet ---------- */
+
+  const notifications = useMemo(() => {
+    if (!user) return [];
+    const items = [];
+    const isManager = user.role === "manager";
+    const today = toISODate(new Date());
+
+    exchangeRequests.forEach((r) => {
+      if (r.employee_id === user.id && r.status !== "Pending") {
+        items.push({
+          id: `ex-${r.id}`,
+          date: r.reviewed_at || r.created_at,
+          tone: r.status === "Approved" ? "success" : "danger",
+          text: `Your shift exchange for ${formatDate(r.shift_date)} was ${r.status.toLowerCase()}${r.reviewed_by ? ` by ${r.reviewed_by}` : ""}.`,
+          target: "My Schedule",
+        });
+      }
+      if (isManager && r.status === "Pending" && r.employee_id !== user.id) {
+        items.push({
+          id: `ex-p-${r.id}`,
+          date: r.created_at,
+          tone: "warning",
+          text: `${r.employee_name} requested a shift exchange for ${formatDate(r.shift_date)}.`,
+          target: "My Schedule",
+        });
+      }
     });
-  }
 
-  async function handleClockIn() {
-    if (clockIn && !clockOut) return;
-    try {
-      const response = await fetch("http://localhost:3000/api/attendance/clock-in", {
-        method: "POST",
-      });
-      if (!response.ok) throw new Error("Clock In failed");
-      setClockIn(getCurrentTime());
-      setClockOut(null);
-    } catch (error) {
-      console.error(error);
-      alert("Clock In nuk u ruajt në backend!");
-    }
-  }
-
-  async function handleClockOut() {
-    if (!clockIn || clockOut) return;
-    try {
-      const response = await fetch("http://localhost:3000/api/attendance/clock-out", {
-        method: "POST",
-      });
-      if (!response.ok) throw new Error("Clock Out failed");
-      setClockOut(getCurrentTime());
-    } catch (error) {
-      console.error(error);
-      alert("Clock Out nuk u ruajt në backend!");
-    }
-  }
-
-  function handleChange(event) {
-    setForm({ ...form, [event.target.name]: event.target.value });
-  }
-
-  function handleSignUp(event) {
-    event.preventDefault();
-    if (!form.name || !form.email || !form.password) {
-      setMessage("Please fill in all fields.");
-      return;
-    }
-    const account = { name: form.name, email: form.email, password: form.password };
-    localStorage.setItem("shiftflowAccount", JSON.stringify(account));
-    setMessage("Account created successfully! You can now sign in.");
-    setPage("login");
-  }
-
-  function handleLogin(event) {
-    event.preventDefault();
-    const savedAccount = localStorage.getItem("shiftflowAccount");
-    if (!savedAccount) {
-      setMessage("Please create an account first.");
-      return;
-    }
-    const account = JSON.parse(savedAccount);
-    if (form.email === account.email && form.password === account.password) {
-      localStorage.setItem("shiftflowUser", JSON.stringify(account));
-      setUser(account);
-      setMessage("");
-    } else {
-      setMessage("Incorrect email or password.");
-    }
-  }
-
-  function handleLogout() {
-    localStorage.removeItem("shiftflowUser");
-    setUser(null);
-    setPage("login");
-    setActiveMenu("Dashboard");
-    setSelectedShift(null);
-    setForm({ name: "", email: "", password: "" });
-  }
-
-  // DROP SHIFT - ruhet ne databaze
-  async function handleDropShift() {
-    if (!selectedShift) return;
-    try {
-      const response = await fetch("http://localhost:3000/api/shifts/drop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          employee_name: myName,
-          shift_date: selectedShift.date,
-          current_shift: selectedShift.time,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        alert(data.message);
-        return;
+    timeOff.requests.forEach((t) => {
+      if (t.employee_id === user.id && t.status !== "Pending") {
+        items.push({
+          id: `to-${t.id}`,
+          date: t.reviewed_at || t.created_at,
+          tone: t.status === "Approved" ? "success" : "danger",
+          text: `Your ${t.type.toLowerCase()} request (${formatDate(t.start_date)} – ${formatDate(t.end_date)}) was ${t.status.toLowerCase()}.`,
+          target: "Time Off",
+        });
       }
-      await loadDropRequests();
-      setSelectedShift(null);
-      setConfirmDrop(false);
-      showNotice("Your shift has been offered to coworkers!");
-    } catch (error) {
-      alert("Could not connect to the server!");
-    }
-  }
-
-  // UNDO - e kthen turnin ne orar
-  async function handleUndoDrop(request) {
-    try {
-      const response = await fetch(
-        `http://localhost:3000/api/shifts/drop/${request.id}`,
-        { method: "DELETE" }
-      );
-      if (!response.ok) {
-        const data = await response.json();
-        alert(data.message);
-        return;
+      if (isManager && t.status === "Pending" && t.employee_id !== user.id) {
+        items.push({
+          id: `to-p-${t.id}`,
+          date: t.created_at,
+          tone: "warning",
+          text: `${t.employee_name} requested ${t.days} day(s) of ${t.type.toLowerCase()}.`,
+          target: "Time Off",
+        });
       }
-      await loadDropRequests();
-      showNotice("The shift is back in your schedule.");
-    } catch (error) {
-      alert("Could not connect to the server!");
-    }
-  }
+    });
 
-  // SHIFT EXCHANGE - krijon kerkesen
-  async function handleExchangeShift() {
-    try {
-      const response = await fetch("http://localhost:3000/api/shifts/exchange", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          employee_name: myName,
-          shift_date: selectedShift.date,
-          current_shift: selectedShift.time,
-          requested_shift: "To be arranged",
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        alert(data.message);
-        return;
+    dropRequests.forEach((d) => {
+      if (d.employee_id === user.id && d.claimed_by_name) {
+        items.push({
+          id: `dr-c-${d.id}`,
+          date: d.claimed_at || d.created_at,
+          tone: "success",
+          text: `${d.claimed_by_name} took your shift on ${formatDate(d.shift_date)}.`,
+          target: "My Schedule",
+        });
       }
-      await loadShiftRequests();
-      setSelectedShift(null);
-      showNotice("Your shift exchange request has been created!");
-    } catch (error) {
-      alert("Could not connect to the server!");
-    }
-  }
-
-  // APPROVE / REJECT - Approve ruhet edhe ne blockchain
-  async function updateRequestStatus(request, status) {
-    try {
-      if (status === "Approved") {
-        setChainLoading(request.id);
-        const hash = await recordExchangeOnChain(request.id, request.employee_name, myName);
-        setTxHashes((prev) => ({ ...prev, [request.id]: hash }));
+      if (d.employee_id !== user.id && !d.claimed_by_id && d.shift_date >= today) {
+        items.push({
+          id: `dr-o-${d.id}`,
+          date: d.created_at,
+          tone: "info",
+          text: `${d.employee_name} is offering their shift on ${formatDate(d.shift_date)} (${d.current_shift}).`,
+          target: "My Schedule",
+        });
       }
-      const response = await fetch(
-        `http://localhost:3000/api/shifts/exchange/${request.id}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status }),
-        }
-      );
-      if (response.ok) await loadShiftRequests();
-    } catch (error) {
-      console.error(error);
-      alert("Gabim: " + (error.shortMessage || error.message));
-    } finally {
-      setChainLoading(null);
-    }
+    });
+
+    return items
+      .filter((n) => n.date)
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((n) => ({ ...n, unread: !seenAt || n.date > seenAt }));
+  }, [user, exchangeRequests, timeOff.requests, dropRequests, seenAt]);
+
+  const unreadCount = notifications.filter((n) => n.unread).length;
+
+  function markNotificationsRead() {
+    const stamp = new Date().toISOString();
+    localStorage.setItem(`shiftflowSeen:${user.id}`, stamp);
+    setSeenAt(stamp);
   }
 
-  if (user) {
+  /* ---------- Pamja ---------- */
+
+  if (checkingSession) {
+    return <div className="loading-screen">Loading ShiftFlow…</div>;
+  }
+
+  if (!user) {
     return (
-      <div className="dashboard-layout">
-        <aside className="sidebar">
-          <h2 className="logo">ShiftFlow</h2>
-          <p className="sidebar-label">MENU</p>
-
-          <nav>
-            {menuItems.map((item) => (
-              <button
-                key={item}
-                className={`menu-item ${activeMenu === item ? "active" : ""}`}
-                onClick={() => {
-                  setActiveMenu(item);
-                  setSelectedShift(null);
-                }}
-              >
-                {item}
-              </button>
-            ))}
-          </nav>
-
-          <button className="logout-button" onClick={handleLogout}>
-            Sign Out
-          </button>
-        </aside>
-
-        <main className="main-content">
-          <header className="top-header">
-            <div>
-              <h1>{activeMenu}</h1>
-              <p>Welcome back to ShiftFlow!</p>
-            </div>
-            <div className="user-info">
-              <div className="user-avatar">
-                {user.name ? user.name.charAt(0).toUpperCase() : "U"}
-              </div>
-              <span>{user.name}</span>
-            </div>
-          </header>
-
-          {activeMenu === "Dashboard" && (
-            <section className="dashboard-section">
-              <h2 className="text-3xl font-bold text-indigo-600">Dashboard Overview</h2>
-              <p>Here is your work summary.</p>
-            
-              <span className="inline-block mt-2 px-4 py-1 rounded-full bg-indigo-100 text-indigo-700 text-sm font-semibold">Powered by Tailwind ✨</span>
-              <p>{backendStatus}</p>
-
-              <div className="stats-grid">
-                <div className="stat-card">
-                  <h3>Working Hours</h3>
-                  <h2>32 hrs</h2>
-                  <p>This week</p>
-                </div>
-                <div className="stat-card">
-                  <h3>Upcoming Shifts</h3>
-                  <h2>{visibleShifts.length}</h2>
-                  <p>Scheduled shifts</p>
-                </div>
-                <div className="stat-card">
-                  <h3>Time Off</h3>
-                  <h2>2 days</h2>
-                  <p>Available</p>
-                </div>
-              </div>
-
-              <div className="welcome-card">
-                <h2>Hello, {user.name}!</h2>
-                <p>
-                  Manage your schedule, attendance and work information easily
-                  with ShiftFlow.
-                </p>
-              </div>
-            </section>
-          )}
-
-          {activeMenu === "My Schedule" && (
-            <section className="schedule-section">
-              <div className="schedule-heading">
-                <div>
-                  <h2>My Weekly Schedule</h2>
-                  <p>View and manage your upcoming work shifts.</p>
-                </div>
-              </div>
-
-              {notice && <p className="message notice">{notice}</p>}
-
-              <div className="shift-list">
-                {visibleShifts.length === 0 && <p>You have no scheduled shifts.</p>}
-                {visibleShifts.map((shift) => (
-                  <div
-                    className="shift-card"
-                    key={shift.id}
-                    onClick={() => {
-                      setSelectedShift(shift);
-                      setConfirmDrop(false);
-                    }}
-                  >
-                    <div>
-                      <h3>{shift.day}</h3>
-                      <p>{shift.date}</p>
-                    </div>
-                    <div className="shift-time">
-                      <span>Working hours</span>
-                      <strong>{shift.time}</strong>
-                    </div>
-                    <span className="shift-arrow">›</span>
-                  </div>
-                ))}
-              </div>
-
-              {selectedShift && (
-                <div className="shift-details">
-                  <h2>Shift Details</h2>
-                  <p><strong>Day:</strong> {selectedShift.day}</p>
-                  <p><strong>Date:</strong> {selectedShift.date}</p>
-                  <p><strong>Time:</strong> {selectedShift.time}</p>
-
-                  {confirmDrop ? (
-                    <div className="confirm-box">
-                      <p>
-                        A je i sigurt qe deshiron ta heqesh turnin e{" "}
-                        <strong>{selectedShift.day}</strong>?
-                      </p>
-                      <div className="shift-actions">
-                        <button className="drop-button" onClick={handleDropShift}>
-                          Po, hiqe
-                        </button>
-                        <button className="close-button" onClick={() => setConfirmDrop(false)}>
-                          Anulo
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="shift-actions">
-                      <button className="drop-button" onClick={() => setConfirmDrop(true)}>
-                        Drop Shift
-                      </button>
-                      <button className="exchange-button" onClick={handleExchangeShift}>
-                        Shift Exchange
-                      </button>
-                      <button className="close-button" onClick={() => setSelectedShift(null)}>
-                        Close
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="content-card">
-                <h2>Dropped Shifts</h2>
-                <p>Shifts offered to coworkers.</p>
-
-                {dropRequests.length === 0 ? (
-                  <p>No dropped shifts yet.</p>
-                ) : (
-                  dropRequests.map((request) => (
-                    <div className="stat-card" key={request.id}>
-                      <h3>{request.employee_name}</h3>
-                      <p><strong>Date:</strong> {request.shift_date}</p>
-                      <p><strong>Shift:</strong> {request.current_shift}</p>
-                      <p><strong>Status:</strong> Offered to coworkers</p>
-
-                      {request.employee_name === myName && (
-                        <div className="shift-actions">
-                          <button className="close-button" onClick={() => handleUndoDrop(request)}>
-                            Undo
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="content-card">
-                <h2>Shift Exchange Requests</h2>
-
-                {shiftRequests.length === 0 ? (
-                  <p>No shift exchange requests yet.</p>
-                ) : (
-                  shiftRequests.map((request) => (
-                    <div className="stat-card" key={request.id}>
-                      <h3>{request.employee_name}</h3>
-                      <p><strong>Date:</strong> {request.shift_date}</p>
-                      <p><strong>Current Shift:</strong> {request.current_shift}</p>
-                      <p><strong>Requested Shift:</strong> {request.requested_shift}</p>
-                      <p><strong>Status:</strong> {request.status}</p>
-
-                      {request.status === "Pending" && (
-                        <div className="shift-actions">
-                          <button
-                            className="drop-button"
-                            disabled={chainLoading === request.id}
-                            onClick={() => updateRequestStatus(request, "Approved")}
-                          >
-                            {chainLoading === request.id ? "Duke u ruajtur..." : "Approve"}
-                          </button>
-                          <button
-                            className="exchange-button"
-                            disabled={chainLoading === request.id}
-                            onClick={() => updateRequestStatus(request, "Rejected")}
-                          >
-                            Reject
-                          </button>
-                        </div>
-                      )}
-
-                      {txHashes[request.id] && (
-                        <p>
-                          <strong>Blockchain:</strong>{" "}
-                          <a
-                            href={`https://amoy.polygonscan.com/tx/${txHashes[request.id]}`}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            Shiko transaksionin
-                          </a>
-                        </p>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            </section>
-          )}
-
-          {activeMenu === "Attendance" && (
-            <section className="content-card">
-              <h2>Attendance Tracking</h2>
-              <p>Record your working hours using the buttons below.</p>
-
-              <div className="stats-grid">
-                <div className="stat-card">
-                  <h3>Clock In</h3>
-                  <h2>{clockIn || "--:--"}</h2>
-                  <p>Work starting time</p>
-                </div>
-                <div className="stat-card">
-                  <h3>Clock Out</h3>
-                  <h2>{clockOut || "--:--"}</h2>
-                  <p>Work finishing time</p>
-                </div>
-              </div>
-
-              <div className="shift-actions">
-                <button
-                  className="drop-button"
-                  onClick={handleClockIn}
-                  disabled={!!clockIn && !clockOut}
-                >
-                  Clock In
-                </button>
-                <button
-                  className="exchange-button"
-                  onClick={handleClockOut}
-                  disabled={!clockIn || !!clockOut}
-                >
-                  Clock Out
-                </button>
-              </div>
-
-              {clockIn && !clockOut && (
-                <p className="message">You are currently clocked in. Have a productive day!</p>
-              )}
-              {clockIn && clockOut && (
-                <p className="message">Your attendance for this session has been completed.</p>
-              )}
-              {!clockIn && (
-                <p className="message">You have not started your work session yet.</p>
-              )}
-            </section>
-          )}
-
-          {activeMenu === "Time Off" && (
-            <section className="content-card">
-              <h2>Time Off</h2>
-              <p>Manage your vacation and leave requests.</p>
-              <button onClick={() => alert("Your time off request has been created!")}>
-                Request Time Off
-              </button>
-            </section>
-          )}
-
-          {activeMenu === "My Payslip" && (
-            <section className="content-card">
-              <h2>My Payslip</h2>
-              <p>View your salary and payment information.</p>
-              <div className="stat-card">
-                <h3>Monthly Salary</h3>
-                <h2>€1,000</h2>
-                <p>Example salary information</p>
-              </div>
-            </section>
-          )}
-
-          {activeMenu === "Notifications" && (
-            <section className="content-card">
-              <h2>Notifications</h2>
-              <p>You have no new notifications.</p>
-            </section>
-          )}
-
-          {activeMenu === "My Profile" && (
-            <section className="content-card">
-              <h2>My Profile</h2>
-              <p><strong>Name:</strong> {user.name}</p>
-              <p><strong>Email:</strong> {user.email}</p>
-            </section>
-          )}
-        </main>
-      </div>
+      <>
+        <AuthPage onAuthenticated={handleAuthenticated} backendOnline={backendOnline} />
+        <Toast toast={toast} onClose={() => setToast(null)} />
+      </>
     );
   }
 
+  const ctx = {
+    user,
+    setUser,
+    attendance,
+    exchangeRequests,
+    dropRequests,
+    timeOff,
+    mySchedule,
+    notifications,
+    loadAttendance,
+    loadExchange,
+    loadDrops,
+    loadTimeOff,
+    notify,
+    handleError,
+    confirm,
+    goTo: setActiveMenu,
+    markNotificationsRead,
+  };
+
+  const subtitle = {
+    Dashboard: `Welcome back, ${user.name.split(" ")[0]}!`,
+    "My Schedule": "Your shifts for this week, exchanges and open shifts.",
+    Attendance: "Clock in and out and review your work sessions.",
+    "Time Off": "Request leave and track your remaining days.",
+    "My Payslip": "Your estimated earnings based on recorded hours.",
+    Notifications: "Updates about your requests and your team.",
+    "My Profile": "Your account and blockchain wallet.",
+  }[activeMenu];
+
   return (
-    <div className="auth-container">
-      <div className="auth-card">
-        <h1 className="auth-logo">ShiftFlow</h1>
-        <p className="auth-subtitle">Workforce Management System</p>
+    <div className="dashboard-layout">
+      <aside className="sidebar">
+        <h2 className="logo">
+          <span className="logo-mark">S</span> ShiftFlow
+        </h2>
+        <p className="sidebar-label">MENU</p>
 
-        <div className="auth-tabs">
-          <button
-            className={page === "login" ? "tab active-tab" : "tab"}
-            onClick={() => {
-              setPage("login");
-              setMessage("");
-            }}
-          >
-            Sign In
-          </button>
-          <button
-            className={page === "signup" ? "tab active-tab" : "tab"}
-            onClick={() => {
-              setPage("signup");
-              setMessage("");
-            }}
-          >
-            Sign Up
-          </button>
-        </div>
-
-        {page === "login" ? (
-          <form onSubmit={handleLogin}>
-            <h2>Welcome Back</h2>
-            <p>Sign in to your account</p>
-
-            <label>Email</label>
-            <input
-              type="email"
-              name="email"
-              placeholder="Enter your email"
-              value={form.email}
-              onChange={handleChange}
-            />
-
-            <label>Password</label>
-            <input
-              type="password"
-              name="password"
-              placeholder="Enter your password"
-              value={form.password}
-              onChange={handleChange}
-            />
-
-            <button type="submit" className="auth-submit">
-              Sign In
+        <nav>
+          {MENU.map((item) => (
+            <button
+              key={item.name}
+              className={`menu-item ${activeMenu === item.name ? "active" : ""}`}
+              onClick={() => setActiveMenu(item.name)}
+            >
+              <Icon name={item.icon} />
+              <span>{item.name}</span>
+              {item.name === "Notifications" && unreadCount > 0 && (
+                <span className="menu-count">{unreadCount}</span>
+              )}
             </button>
-          </form>
-        ) : (
-          <form onSubmit={handleSignUp}>
-            <h2>Create Account</h2>
-            <p>Register to get started</p>
+          ))}
+        </nav>
 
-            <label>Full Name</label>
-            <input
-              type="text"
-              name="name"
-              placeholder="Enter your full name"
-              value={form.name}
-              onChange={handleChange}
-            />
+        <button className="logout-button" onClick={() => handleSignOut()}>
+          <Icon name="logout" /> Sign Out
+        </button>
+      </aside>
 
-            <label>Email</label>
-            <input
-              type="email"
-              name="email"
-              placeholder="Enter your email"
-              value={form.email}
-              onChange={handleChange}
-            />
+      <main className="main-content">
+        <header className="top-header">
+          <div>
+            <h1>{activeMenu}</h1>
+            <p>{subtitle}</p>
+          </div>
+          <div className="user-info">
+            <span className={`status-dot ${backendOnline ? "online" : "offline"}`} title={backendOnline ? "Server connected" : "Server offline"} />
+            <div className="user-avatar">{user.name.charAt(0).toUpperCase()}</div>
+            <div className="user-meta">
+              <span>{user.name}</span>
+              <small>{user.role === "manager" ? "Manager" : "Employee"}</small>
+            </div>
+          </div>
+        </header>
 
-            <label>Password</label>
-            <input
-              type="password"
-              name="password"
-              placeholder="Create a password"
-              value={form.password}
-              onChange={handleChange}
-            />
+        {activeMenu === "Dashboard" && <Dashboard ctx={ctx} />}
+        {activeMenu === "My Schedule" && <Schedule ctx={ctx} />}
+        {activeMenu === "Attendance" && <Attendance ctx={ctx} />}
+        {activeMenu === "Time Off" && <TimeOff ctx={ctx} />}
+        {activeMenu === "My Payslip" && <Payslip ctx={ctx} />}
+        {activeMenu === "Notifications" && <Notifications ctx={ctx} />}
+        {activeMenu === "My Profile" && <Profile ctx={ctx} />}
+      </main>
 
-            <button type="submit" className="auth-submit">
-              Create Account
-            </button>
-          </form>
-        )}
-
-        {message && <p className="message">{message}</p>}
-      </div>
+      <Toast toast={toast} onClose={() => setToast(null)} />
+      <ConfirmDialog dialog={dialog} onCancel={() => setDialog(null)} />
     </div>
   );
 }
